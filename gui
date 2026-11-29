@@ -1,0 +1,305 @@
+import re
+import tkinter as tk
+from tkinter import ttk, messagebox
+
+# ----------------------------------------------------------------------------
+# ALGORITHMS
+# ----------------------------------------------------------------------------
+
+
+def build(name, head, steps):
+    """steps = list of (from, to, kind). kind: 'req' or 'end'."""
+    rows, order, total = [], [], 0
+    for i, (a, b, kind) in enumerate(steps, 1):
+        d = abs(b - a)
+        total += d
+        label = f"{a} \u2192 {b}" + ("  (end of disk)" if kind == "end" else "")
+        rows.append((i, label, d))
+        if kind == "req":
+            order.append(b)
+    return {"name": name, "order": order, "rows": rows, "total": total}
+
+
+def fcfs(head, queue):
+    steps, cur = [], head
+    for r in queue:
+        steps.append((cur, r, "req"))
+        cur = r
+    return build("FCFS", head, steps)
+
+
+def sstf(head, queue):
+    pending, steps, cur = list(queue), [], head
+    while pending:
+        nxt = min(pending, key=lambda r: abs(r - cur))
+        pending.remove(nxt)
+        steps.append((cur, nxt, "req"))
+        cur = nxt
+    return build("SSTF", head, steps)
+
+
+def scan(head, queue, max_cyl, direction):
+    up = sorted(r for r in queue if r >= head)
+    down = sorted((r for r in queue if r < head), reverse=True)
+    steps, cur = [], head
+    first, second, boundary = (up, down, max_cyl) if direction == "Right" else (down, up, 0)
+    for r in first:
+        steps.append((cur, r, "req"))
+        cur = r
+    if cur != boundary:
+        steps.append((cur, boundary, "end"))
+        cur = boundary
+    for r in second:
+        steps.append((cur, r, "req"))
+        cur = r
+    return build("SCAN", head, steps)
+
+
+# ----------------------------------------------------------------------------
+# INPUT VALIDATION  (raises InputError with a helpful "how to type it" message)
+# ----------------------------------------------------------------------------
+
+
+class InputError(Exception):
+    def __init__(self, field, message):
+        super().__init__(message)
+        self.field = field
+        self.message = message
+
+
+QUEUE_FORMAT = re.compile(r"^\d+(,\s*\d+)*$")
+
+
+def validate(head_s, queue_s, max_s):
+    head_s, queue_s, max_s = head_s.strip(), queue_s.strip(), max_s.strip()
+
+    # --- maximum cylinder
+    if not max_s:
+        raise InputError("max", "Maximum cylinder is empty.\nType a whole number greater than 0.\nExample: 199")
+    if not re.fullmatch(r"\d+", max_s):
+        raise InputError("max", f"Maximum cylinder '{max_s}' is not valid.\nUse a whole number greater than 0 (no letters, spaces or decimals).\nExample: 199")
+    max_cyl = int(max_s)
+    if max_cyl <= 0:
+        raise InputError("max", "Maximum cylinder cannot be 0.\nIt must be greater than 0.\nExample: 199")
+
+    # --- initial head
+    if not head_s:
+        raise InputError("head", "Initial head position is empty.\nType a whole number from 0 to the maximum cylinder.\nExample: 50")
+    if not re.fullmatch(r"\d+", head_s):
+        raise InputError("head", f"Initial head '{head_s}' is not valid.\nUse a whole number only (no letters, spaces or decimals).\nExample: 50")
+    head = int(head_s)
+    if head > max_cyl:
+        raise InputError("head", f"Initial head ({head}) is greater than the maximum cylinder ({max_cyl}).\nIt must be from 0 to {max_cyl}.")
+
+    # --- request queue
+    example = "82, 170, 43, 140, 24, 16, 190"
+    if not queue_s:
+        raise InputError("queue", f"Request queue is empty.\nType numbers separated by a comma and a space.\nExample: {example}")
+    if not QUEUE_FORMAT.match(queue_s):
+        raise InputError(
+            "queue",
+            "Wrong request queue format.\n"
+            "Use: number, comma, space, number, comma, space ...\n"
+            "Only digits and commas. No letters, no negative numbers, no comma at the start or end.\n"
+            f"Example: {example}")
+    queue = [int(x) for x in re.split(r",\s*", queue_s)]
+    bad = [q for q in queue if q > max_cyl]
+    if bad:
+        raise InputError("queue", f"Request(s) greater than the maximum cylinder ({max_cyl}): {', '.join(map(str, bad))}.\nEvery request must be from 0 to {max_cyl}.")
+    return head, queue, max_cyl
+
+
+# ----------------------------------------------------------------------------
+# GUI
+# ----------------------------------------------------------------------------
+
+MAROON = "#82343f"
+MAROON_DARK = "#6a2a33"
+BG = "#fdf2f2"
+BORDER = "#f0d5d5"
+PINK = "#e48a96"
+TEXT_ACCENT = "#7a3340"
+ERR = "#c0392b"
+FONT = "Segoe UI"
+
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("Disk Scheduling Simulator | PT 101")
+        self.geometry("1100x780")
+        self.minsize(900, 680)
+        self.configure(bg=BG)
+
+        style = ttk.Style(self)
+        try:
+            style.theme_use("clam")
+        except tk.TclError:
+            pass
+        style.configure("TNotebook", background=BG)
+        style.configure("TNotebook.Tab", font=(FONT, 10), padding=(14, 6))
+        style.configure("Treeview", font=(FONT, 10), rowheight=26)
+        style.configure("Treeview.Heading", font=(FONT, 10, "bold"))
+
+        # ---------- header
+        hdr = tk.Frame(self, bg=MAROON)
+        hdr.pack(fill="x")
+        tk.Label(hdr, text="DISK SCHEDULING SIMULATOR", bg=MAROON, fg="white",
+                 font=(FONT, 22, "bold")).pack(anchor="w", padx=40, pady=(20, 2))
+        tk.Label(hdr, text="PT 101  \u2022  FCFS  |  SSTF  |  SCAN (ELEVATOR)", bg=MAROON,
+                 fg="white", font=(FONT, 10, "bold")).pack(anchor="w", padx=42, pady=(0, 20))
+
+        main = tk.Frame(self, bg=BG)
+        main.pack(fill="both", expand=True, padx=20, pady=14)
+
+        self._inputs(main)
+        self._results(main)
+
+    # ---------------------------------------------------------------- inputs
+    def _inputs(self, parent):
+        box = tk.Frame(parent, bg="white", highlightthickness=1, highlightbackground=BORDER)
+        box.pack(fill="x")
+        tk.Label(box, text="Simulation Inputs", bg="white", fg=MAROON,
+                 font=(FONT, 14, "bold")).grid(row=0, column=0, columnspan=6, sticky="w", padx=26, pady=(16, 6))
+
+        self.v_head = tk.StringVar(value="50")
+        self.v_queue = tk.StringVar(value="82, 170, 43, 140, 24, 16, 190")
+        self.v_max = tk.StringVar(value="199")
+        self.v_dir = tk.StringVar(value="Right")
+        self.entries = {}
+
+        def field(col, label, var, width, key):
+            tk.Label(box, text=label, bg="white", fg=TEXT_ACCENT,
+                     font=(FONT, 9, "bold")).grid(row=1, column=col, sticky="w", padx=(26 if col == 0 else 8, 8))
+            e = tk.Entry(box, textvariable=var, width=width, font=(FONT, 11), relief="solid", bd=1,
+                         highlightthickness=2, highlightbackground="white", highlightcolor=MAROON)
+            e.grid(row=2, column=col, sticky="w", padx=(26 if col == 0 else 8, 8), ipady=6)
+            self.entries[key] = e
+
+        field(0, "Initial head position", self.v_head, 14, "head")
+        field(1, "Request queue (comma-separated)", self.v_queue, 34, "queue")
+        field(2, "Maximum cylinder", self.v_max, 12, "max")
+
+        tk.Label(box, text="Initial SCAN direction", bg="white", fg=TEXT_ACCENT,
+                 font=(FONT, 9, "bold")).grid(row=1, column=3, sticky="w", padx=8)
+        rb = tk.Frame(box, bg="white")
+        rb.grid(row=2, column=3, sticky="w", padx=8)
+        for t in ("Left", "Right"):
+            tk.Radiobutton(rb, text=t, value=t, variable=self.v_dir, bg="white",
+                           activebackground="white", font=(FONT, 10)).pack(side="left", padx=4)
+
+        tk.Button(box, text="\u25B6  RUN SIMULATION", command=self.run, bg=PINK, fg="white",
+                  activebackground=MAROON, activeforeground="white", relief="flat",
+                  font=(FONT, 10, "bold"), padx=16, pady=10, cursor="hand2").grid(row=2, column=4, padx=8)
+        tk.Button(box, text="CLEAR", command=self.clear, bg="#f8dde0", fg=MAROON,
+                  activebackground=PINK, relief="flat", font=(FONT, 10, "bold"),
+                  padx=16, pady=10, cursor="hand2").grid(row=2, column=5, padx=(0, 26))
+
+        # inline error message (red) - shows the correct format
+        self.err = tk.Label(box, text="", bg="white", fg=ERR, font=(FONT, 10, "bold"),
+                            justify="left", anchor="w", wraplength=1000)
+        self.err.grid(row=3, column=0, columnspan=6, sticky="w", padx=26, pady=(8, 12))
+
+    # --------------------------------------------------------------- results
+    def _results(self, parent):
+        top = tk.Frame(parent, bg=BG)
+        top.pack(fill="x", pady=(14, 6))
+        tk.Label(top, text="Simulation Results", bg=BG, fg=MAROON,
+                 font=(FONT, 16, "bold")).pack(side="left")
+        self.status = tk.Label(top, text="Enter the inputs, then press RUN SIMULATION.",
+                               bg=BG, fg="#8a6a6e", font=(FONT, 9))
+        self.status.pack(side="right")
+
+        cards = tk.Frame(parent, bg=BG)
+        cards.pack(fill="x")
+        self.card = {}
+        for i, a in enumerate(("FCFS", "SSTF", "SCAN")):
+            cards.columnconfigure(i, weight=1, uniform="c")
+            c = tk.Frame(cards, bg="white", highlightthickness=1, highlightbackground=BORDER)
+            c.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 8, 0))
+            tk.Label(c, text=a, bg="white", fg=TEXT_ACCENT, font=(FONT, 10, "bold")).pack(anchor="w", padx=22, pady=(12, 0))
+            lbl = tk.Label(c, text="\u2014 cylinders", bg="white", fg=MAROON, font=(FONT, 20, "bold"))
+            lbl.pack(anchor="w", padx=22, pady=(0, 12))
+            self.card[a] = lbl
+
+        self.nb = ttk.Notebook(parent)
+        self.nb.pack(fill="both", expand=True, pady=(12, 0))
+        self.tab = {}
+        for a in ("FCFS", "SSTF", "SCAN"):
+            f = tk.Frame(self.nb, bg="white")
+            self.nb.add(f, text=a)
+            seq = tk.Label(f, text="Service sequence: \u2014", bg="white", fg=MAROON,
+                           font=(FONT, 11, "bold"), anchor="w", justify="left", wraplength=980)
+            seq.pack(fill="x", padx=16, pady=(14, 2))
+            tot = tk.Label(f, text="Total head movement: \u2014", bg="white", fg="#a64b5a",
+                           font=(FONT, 11, "bold"), anchor="w")
+            tot.pack(fill="x", padx=16, pady=(0, 8))
+            wrap = tk.Frame(f, bg="white")
+            wrap.pack(fill="both", expand=True, padx=16, pady=(0, 14))
+            tree = ttk.Treeview(wrap, columns=("Step", "Head Movement", "Distance"),
+                                show="headings")
+            for c, w in (("Step", 80), ("Head Movement", 400), ("Distance", 160)):
+                tree.heading(c, text=c)
+                tree.column(c, width=w, anchor="center")
+            tree.tag_configure("total", background="#fbe3e6", font=(FONT, 10, "bold"))
+            tree.tag_configure("end", background="#fff3cd")
+            sb = ttk.Scrollbar(wrap, orient="vertical", command=tree.yview)
+            tree.configure(yscrollcommand=sb.set)
+            tree.pack(side="left", fill="both", expand=True)
+            sb.pack(side="right", fill="y")
+            self.tab[a] = (seq, tot, tree)
+
+    # --------------------------------------------------------------- actions
+    def reset_errors(self):
+        self.err.config(text="")
+        for e in self.entries.values():
+            e.config(highlightbackground="white")
+
+    def run(self):
+        self.reset_errors()
+        try:
+            head, queue, max_cyl = validate(self.v_head.get(), self.v_queue.get(), self.v_max.get())
+        except InputError as ex:
+            self.err.config(text="\u26A0  " + ex.message)
+            self.entries[ex.field].config(highlightbackground=ERR)
+            self.entries[ex.field].focus_set()
+            messagebox.showerror("Invalid input", ex.message)
+            self.status.config(text="Fix the input and run again.")
+            return
+
+        results = {
+            "FCFS": fcfs(head, queue),
+            "SSTF": sstf(head, queue),
+            "SCAN": scan(head, queue, max_cyl, self.v_dir.get()),
+        }
+        for a, r in results.items():
+            self.card[a].config(text=f"{r['total']} cylinders")
+            seq, tot, tree = self.tab[a]
+            seq.config(text="Service sequence: " + ", ".join(map(str, r["order"])))
+            tot.config(text=f"Total head movement: {r['total']} cylinders")
+            tree.delete(*tree.get_children())
+            for row in r["rows"]:
+                tree.insert("", "end", values=row, tags=("end",) if "end of disk" in row[1] else ())
+            tree.insert("", "end", values=("Total", "", r["total"]), tags=("total",))
+        best = min(results.values(), key=lambda r: r["total"])
+        self.status.config(text=f"Simulation completed!  Lowest movement: {best['name']} ({best['total']})")
+
+    def clear(self):
+        self.reset_errors()
+        self.v_head.set("")
+        self.v_queue.set("")
+        self.v_max.set("")
+        self.v_dir.set("Right")
+        for a in self.card:
+            self.card[a].config(text="\u2014 cylinders")
+            seq, tot, tree = self.tab[a]
+            seq.config(text="Service sequence: \u2014")
+            tot.config(text="Total head movement: \u2014")
+            tree.delete(*tree.get_children())
+        self.status.config(text="Results cleared")
+        self.entries["head"].focus_set()
+
+
+if __name__ == "__main__":
+    App().mainloop()
+    
